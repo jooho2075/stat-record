@@ -6,9 +6,9 @@ spring:
       ddl-auto: validate
     open-in-view: false
   datasource:
-    url: jdbc:postgresql://localhost:5432/statrecord
-    username: statrecord
-    password: 182875
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/statrecord}
+    username: ${DB_USERNAME:statrecord}
+    password: ${DB_PASSWORD}
   data:
     redis:
       host: localhost
@@ -17,4 +17,4 @@ jwt:
   issuer: stat-record
   access-token-expiration: 30m
   refresh-token-expiration: 14d
-  secret: KiCCnGuJtDAJaEEp1BfiKG4Ai0YSvbOycBtyG9t9TCs=
+  secret: o0oL9jo+hA3eHAHImq960VgnYO6wAhJbGzwQL7IElnQ=
