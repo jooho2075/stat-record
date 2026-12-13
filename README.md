@@ -241,3 +241,127 @@ cd backend
 **다음 작업**
 - 회원가입 시 팀 가입 신청·팀 생성, 팀 검색, 가입 승인·거절 API
 - 앱 내 알림 조회 API
+
+# AWS RDS PostgreSQL 실습
+ 
+개인 사이드 프로젝트 [stat-record](https://github.com/jooho2075/stat-record)(Spring Boot + PostgreSQL)를 AWS RDS PostgreSQL에 연결한 실습 기록입니다.
+ 
+- 실습일: 2026-12-13
+- 관련 이슈/PR: stat-record #28
+ 
+## 실습 목표
+ 
+- AWS 콘솔에서 RDS PostgreSQL 인스턴스를 직접 생성하고 옵션별 의미 이해하기
+- 보안 그룹으로 접근을 제어하고 로컬에서 접속하기
+- 실제 애플리케이션(Spring Boot)을 RDS에 연결하고 Flyway 마이그레이션 적용하기
+ 
+## 환경
+ 
+| 항목 | 내용 |
+|---|---|
+| 로컬 DB | Docker `pgvector/pgvector:pg17` (PostgreSQL 17.11) |
+| 백엔드 | Spring Boot 4.1.2, Java 17, Flyway, JPA (`ddl-auto: validate`) |
+| AWS 계정 | Free 플랜 |
+| 리전 | ap-southeast-2 (시드니) |
+ 
+## RDS 생성 옵션
+ 
+| 항목 | 선택 | 이유 |
+|---|---|---|
+| 생성 방식 | 전체 구성 | 손쉬운 생성은 퍼블릭 액세스, 초기 DB 이름 등을 직접 정할 수 없음 |
+| 엔진 | PostgreSQL 17.11-R1 | 로컬 DB 버전(17.11)과 동일하게 맞춤 |
+| 템플릿 | 프리 티어 | Free 플랜에서 선택 가능한 템플릿 |
+| 배포 | 단일 AZ | 실습용 |
+| 인스턴스 클래스 | db.t4g.micro | 프리 티어 대상 |
+| 스토리지 | gp3 20GiB, 자동 조정 해제 | 최소 용량, 예상치 못한 비용 방지 |
+| 자격 증명 관리 | 자체 관리 | Secrets Manager는 별도 요금 발생 |
+| 퍼블릭 액세스 | 예 | 로컬 PC에서 접속하기 위함 |
+| 보안 그룹 | 새로 생성 (`stat-record-rds-sg`) | 인바운드 5432 포트를 내 IP(/32)로만 허용 |
+| 모니터링 | Database Insights 표준 (7일 무료) | 추가 비용 없음 |
+| 초기 DB 이름 | `statrecord` | 비워두면 애플리케이션용 DB가 생성되지 않음 |
+| 삭제 방지 | 해제 | 실습 후 삭제 예정 |
+ 
+## 진행 과정
+ 
+### 1. 사전 확인
+ 
+```bash
+# 로컬 DB 버전 확인 → RDS 엔진 버전 결정
+docker exec stat-record-db pg_dump --version   # pg_dump (PostgreSQL) 17.11
+ 
+# 사용 중인 확장 확인 (pgvector 사용 여부)
+docker exec -it stat-record-db psql -U statrecord -d statrecord -c "\dx"
+```
+ 
+- pgvector 이미지를 쓰고 있지만 실제로 설치된 확장은 `plpgsql`뿐이라 별도 처리가 필요 없었음
+- `psql`, `pg_dump`는 맥에 설치하지 않고 Docker 컨테이너 안의 것을 사용 (버전 불일치 걱정 없음)
+ 
+### 2. 민감 정보 환경변수 분리
+ 
+RDS 연결 전에 `application.yaml`에 하드코딩된 DB 비밀번호와 JWT 시크릿을 환경변수로 분리했다.
+ 
+```yaml
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/statrecord}
+    username: ${DB_USERNAME:statrecord}
+    password: ${DB_PASSWORD}
+jwt:
+  secret: ${JWT_SECRET}
+```
+ 
+- 로컬 주소는 기본값으로 두고, 비밀번호와 시크릿에는 기본값을 두지 않음
+- 코드 수정 없이 `DB_URL`만 바꾸면 로컬 DB ↔ RDS 전환 가능
+- 기존 JWT 시크릿은 커밋 이력에 남아 있어서 `openssl rand -base64 32`로 새로 생성
+- 환경변수는 IntelliJ Run Configuration에 설정 (Store as project file 체크 해제 → Git에 올라가지 않음)
+ 
+### 3. RDS 접속 테스트
+ 
+```bash
+docker exec -it stat-record-db psql -h <RDS 엔드포인트> -U postgres -d statrecord
+```
+ 
+### 4. Spring Boot 연결 및 Flyway 마이그레이션
+ 
+IntelliJ 환경변수에 `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`를 RDS 값으로 설정하고 실행했다.
+ 
+```
+Database: jdbc:postgresql://<RDS 엔드포인트>:5432/statrecord (PostgreSQL 17.11)
+Migrating schema "public" to version "1 - init"
+Migrating schema "public" to version "2 - add join request and notification"
+Successfully applied 2 migrations to schema "public", now at version v2
+Started BackendApplication in 22.733 seconds
+```
+ 
+`\dt`로 테이블 11개 + `flyway_schema_history` 생성을 확인했다.
+ 
+## 트러블슈팅
+ 
+### Free 플랜에서 서울 리전 사용 불가
+ 
+- 증상: 서울 리전(ap-northeast-2) 콘솔 URL로 접속하면 "아시아 태평양(서울) 리전 사용 불가" 안내가 표시됨
+- 원인: Free 플랜 계정은 프로젝트가 하나의 리전(시드니)에 할당되며, 다른 리전은 플랜 업그레이드가 필요
+- 해결: 실습 목적이라 시드니 리전에서 진행
+ 
+### `password authentication failed for user "postgres"`
+ 
+```
+FATAL: password authentication failed for user "postgres"
+FATAL: no pg_hba.conf entry for host "...", user "postgres", database "statrecord", no encryption
+```
+ 
+- 첫 번째 메시지가 실제 원인 (마스터 암호 입력 오류). 보안 그룹은 문제가 없었음 (서버까지는 도달)
+- 두 번째 메시지는 psql이 SSL 없이 재시도했다가 거절된 것. RDS PostgreSQL은 기본적으로 SSL 연결만 허용
+- 해결: 마스터 암호를 다시 정확히 입력. 기억나지 않으면 **수정 → 자격 증명 설정**에서 재설정 가능
+ 
+## 배운 점
+ 
+- **리전 간 지연**: 로컬 DB 연결 시 앱 시작 약 2초 → 시드니 RDS 연결 시 약 22초. 쿼리마다 왕복 지연이 쌓이므로 실제 서비스는 사용자와 가까운 리전에 두어야 함
+- **콘솔 생성 시 보안 그룹**: 퍼블릭 액세스 + 새 보안 그룹을 선택하면 현재 접속 IP의 인바운드 규칙이 자동으로 추가됨. 네트워크가 바뀌면 규칙도 수정해야 함
+- **Flyway의 장점**: 빈 RDS에 앱을 실행하는 것만으로 로컬과 동일한 스키마가 만들어짐. 데이터만 옮길 때는 `pg_dump --data-only --exclude-table=flyway_schema_history` 사용
+- **현업 방식**: 콘솔은 학습, 모니터링, 장애 확인용으로 쓰고, 운영 리소스는 Terraform 같은 IaC로 관리하는 경우가 많음
+ 
+## 비용 관리
+ 
+- 실습을 쉴 때는 **작업 → 일시적으로 중지** (7일 후 자동으로 다시 시작됨)
+- 실습 완료 후 인스턴스 삭제, 수동 스냅샷이 남아 있지 않은지 확인
